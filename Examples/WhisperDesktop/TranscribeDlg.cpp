@@ -149,7 +149,7 @@ void TranscribeDlg::printModelDescription()
 	// SenseVoice 模式：没有 Whisper 模型对象，直接显示引擎与模型目录
 	if( nullptr == appState.model )
 	{
-		text = L"SenseVoice (CPU) \u6A21\u578B\u76EE\u5F55 \"";
+		text = L"SenseVoice \u6A21\u578B\u76EE\u5F55 \"";
 		LPCTSTR dir = appState.source.path;
 		dir = ::PathFindFileName( dir );
 		text += dir;
@@ -818,15 +818,37 @@ void TranscribeDlg::workerLoop( int mySlot )
 	}
 	else
 	{
-		engineHr = engine->load( nullptr, true );
+		// 按槽位请求设备：GPU 槽才 load(..., true)。SenseVoice CPU 槽不得再强制 CUDA。
+		engineHr = engine->load( nullptr, slots[ mySlot ].gpu );
 		if( FAILED( engineHr ) )
-			engineError = L"引擎加载模型失败";
+		{
+			if( !getLastError( engineError ) || engineError.IsEmpty() )
+				engineError = L"引擎加载模型失败";
+		}
 	}
 	if( !engineError.IsEmpty() )
 	{
-		logError( u8"工作线程无法初始化引擎，整批任务将被标记为失败" );
-		// 把队列里所有待办任务直接标记为失败，避免用户面对一堆无意义的报错
+		// 仅当「没有其它存活工作线程」时才把整批 Pending 标失败。
+		// 异构模式下 GPU 槽挂了，CPU 槽应继续消化队列。
+		bool otherWorkersAlive = false;
+		for( size_t i = 0; i < slots.size(); i++ )
 		{
+			if( (int)i == mySlot )
+				continue;
+			if( slots[ i ].thread != nullptr && !slots[ i ].quit )
+			{
+				otherWorkersAlive = true;
+				break;
+			}
+		}
+
+		if( otherWorkersAlive )
+		{
+			logError( u8"工作线程无法初始化引擎，本槽退出；其它槽将继续处理队列" );
+		}
+		else
+		{
+			logError( u8"工作线程无法初始化引擎，整批任务将被标记为失败" );
 			CComCritSecLock<CComAutoCriticalSection> lock( batchCs );
 			for( size_t i = 0; i < batchItems.size(); i++ )
 			{
@@ -838,9 +860,9 @@ void TranscribeDlg::workerLoop( int mySlot )
 					item.errorMessage = engineError;
 				}
 			}
+			if( ::IsWindow( m_hWnd ) )
+				::PostMessage( m_hWnd, WM_CALLBACK_STATUS, (WPARAM)S_FALSE, (LPARAM)-1 );
 		}
-		if( ::IsWindow( m_hWnd ) )
-			::PostMessage( m_hWnd, WM_CALLBACK_STATUS, (WPARAM)S_FALSE, (LPARAM)-1 );
 		return;
 	}
 

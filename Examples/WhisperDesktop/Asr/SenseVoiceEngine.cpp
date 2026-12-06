@@ -162,6 +162,21 @@ namespace
 		if( changed )
 			::SetEnvironmentVariableW( L"PATH", path );
 	}
+
+	// 独立函数才能用 SEH；Blackwell 上 ORT CUDA EP 可能在创建时 ACCESS_VIOLATION。
+	const void* createRecognizerCatchAv( const void* ( *fn )( const void* ), const void* config, int* crashed )
+	{
+		*crashed = 0;
+		__try
+		{
+			return fn( config );
+		}
+		__except( EXCEPTION_EXECUTE_HANDLER )
+		{
+			*crashed = 1;
+			return nullptr;
+		}
+	}
 }
 
 namespace Asr
@@ -537,6 +552,17 @@ namespace Asr
 		{
 			SherpaOnnxOfflineRecognizerConfig config;
 			buildConfig( config, modelA, tokensA, threads, providerName );
+			if( 0 == _stricmp( providerName, "cuda" ) )
+			{
+				int crashed = 0;
+				const void* raw = createRecognizerCatchAv( api.createOfflineRecognizer, &config, &crashed );
+				if( crashed )
+				{
+					logWarning( u8"CUDA 识别器创建时发生访问冲突（常见于 RTX 50），将回退 CPU" );
+					return nullptr;
+				}
+				return static_cast<const SherpaOnnxOfflineRecognizer*>( raw );
+			}
 			return static_cast<const SherpaOnnxOfflineRecognizer*>( api.createOfflineRecognizer( &config ) );
 		};
 
