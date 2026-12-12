@@ -1443,6 +1443,13 @@ HRESULT TranscribeDlg::transcribeFileInWorker( Asr::iAsrEngine& engine, const CS
 		transcribeArgs.visualState != eVisualState::Idle )
 		return S_FALSE;
 
+	// 引擎返回成功但没有任何文本时，不能当成完成：否则会写出只有 BOM 的空文件，界面还显示成功。
+	if( asrResult.segments.empty() )
+	{
+		logError( u8"转录结果为空，未写入输出文件" );
+		return HRESULT_FROM_WIN32( ERROR_NO_DATA );
+	}
+
 	if( transcribeArgs.format == eOutputFormat::None )
 		return S_OK;
 
